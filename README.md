@@ -46,7 +46,7 @@
 
 ## Zones
 
-![Battle Field](https://raw.githubusercontent.com/onyxsaas/sbs.onyx.elements/master/app/zones.jpg)
+![Battle Field](app/zones.jpg)
 
 > **Limbo** - The zone on the game field Souls are sent to after they lose in Combat 
 > **The Zone** - The zone on the game field Discharged cards are sent. 
