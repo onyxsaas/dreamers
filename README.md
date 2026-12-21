@@ -59,7 +59,7 @@ Souls that are Played face-down are not considered active. Active cards are face
 
 ### TriCode
 
-![Battle Field](https://raw.githubusercontent.com/thebanon/dreamers/master/app/r8vsb6.png)
+![Battle Field](app/r8vsb6.png)
 
 There are special laws when calculating damages in Combat. Red overpowers Green overpowers Blue overpowers Red. When calculating damages these laws govern the <mark>Power</mark> of Souls. The Power of the Soul overpowered by the TriCode is halved. Thus, a Blue Soul wins the Round of a Power 8 Red Soul VS a Power 6 Blue Soul.
 
