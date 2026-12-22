@@ -58,6 +58,7 @@
   .hand { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--gap); width: min(96vw, 560px); min-height: calc(var(--ch) * .6); }
   .hcard { position: relative; width: var(--cw); height: var(--ch); padding: 0; border: 0; background: none; cursor: pointer; transition: transform .12s; }
   .hcard.ready { filter: drop-shadow(0 0 5px rgba(242,193,78,.8)); }
+  .hcard.disc { filter: drop-shadow(0 0 6px rgba(255,90,90,.95)); }
   .hcard.sel { transform: translateY(-10px); filter: drop-shadow(0 0 8px var(--gold)); }
   .hand.cpu { gap: 4px; }
   .hand.cpu .hcard { width: calc(var(--cw) * .6); height: calc(var(--ch) * .6); cursor: default; }
@@ -208,6 +209,7 @@
   // ---------- Helpers ----------
   // TriCode: Red overpowers Green overpowers Blue overpowers Red.
   const BEATS = { red: 'green', green: 'blue', blue: 'red' };
+  const HAND_LIMIT = 7; // at the end of your turn, send cards to Limbo until you hold this many
   const cap = s => s[0].toUpperCase() + s.slice(1);
   const wait = ms => new Promise(r => setTimeout(r, ms));
   const rand = n => Math.floor(Math.random() * n);
@@ -225,7 +227,7 @@
   const eff = (c, vs) => (BEATS[vs.color] === c.color ? c.power / 2 : c.power);
 
   // ---------- State ----------
-  // Piles: the LAST item is the top (draw with pop). Index 0 is the bottom (Discharge takes it, later).
+  // Piles: the LAST item is the top (draw with pop).
   // combat slots hold null or { card, up } where up=true means face-up (Active).
   let G = null, msg = '';
   const say = t => { msg = t; if (G) renderDock(); };
@@ -233,11 +235,11 @@
   function newGame() {
     const deck = shuffle(makeSouls());
     const half = deck.length >> 1;
-    const mk = cards => ({ deck: cards, hand: [], limbo: [], zone: [], combat: [null, null, null], points: 0, discharged: 0 });
+    const mk = cards => ({ deck: cards, hand: [], limbo: [], zone: [], combat: [null, null, null] });
     G = {
       token: (G ? G.token : 0) + 1, phase: 'prelim', turn: null, step: 1,
       played: false, sel: null, mode: 'public', retreating: false, retreated: 0,
-      busy: false, openingSkip: null, ov: null, attacked: new Set(), atk: null,
+      busy: false, openingSkip: null, ov: null, attacked: new Set(), atk: null, idle: 0, sig: '', discarding: false,
       p: { you: mk(deck.slice(0, half)), cpu: mk(deck.slice(half)) }
     };
     for (let i = 0; i < 4; i++) { G.p.you.hand.push(G.p.you.deck.pop()); G.p.cpu.hand.push(G.p.cpu.deck.pop()); }
@@ -245,7 +247,7 @@
     render();
   }
 
-  const yourMove = () => G.phase === 'turn' && G.turn === 'you' && !G.busy && !G.ov;
+  const yourMove = () => G.phase === 'turn' && G.turn === 'you' && !G.busy && !G.ov && !G.discarding;
   const canPlay = () => yourMove() && (G.step === 2 || G.step === 4) && !G.played;
 
   // ---------- DOM ----------
@@ -262,6 +264,7 @@
   };
   const cpuHandEl = el('div', 'hand cpu');
   const youHandEl = el('div', 'hand');
+  const youTagEl = el('div', 'tag', 'Your hand');
 
   function slot(side, zone, idx, label) {
     const b = el('button', 'slot');
@@ -286,7 +289,7 @@
     board.append(
       el('div', 'tag', 'Computer hand'), cpuHandEl, buildSide('cpu'),
       el('div', 'divider'),
-      buildSide('you'), youHandEl, el('div', 'tag', 'Your hand')
+      buildSide('you'), youHandEl, youTagEl
     );
   }
 
@@ -324,7 +327,7 @@
       }
       if (side === 'cpu' && active && G.step === 3 && G.atk !== null) {
         if (zone === 'combat' && top) target = true;               // Soul that can be attacked
-        if (zone === 'deck' && emptyCombat('cpu')) target = true;  // Direct Strike
+        
       }
       b.innerHTML = html;
       b.classList.toggle('empty', !top);
@@ -338,8 +341,9 @@
 
   function renderHands() {
     const ready = G.phase === 'prelim' ? !G.ov : canPlay();
+    youTagEl.textContent = `Your hand (${G.p.you.hand.length}/${HAND_LIMIT})`;
     youHandEl.innerHTML = G.p.you.hand.map(c =>
-      `<button type="button" class="hcard ${ready ? 'ready' : ''} ${G.sel === c.id ? 'sel' : ''}" ` +
+      `<button type="button" class="hcard ${ready ? 'ready' : ''} ${G.discarding ? 'disc' : ''} ${G.sel === c.id ? 'sel' : ''}" ` +
       `data-side="you" data-id="${c.id}" aria-label="${c.name}, ${c.color} ${c.power}">${faceHTML(c)}</button>`
     ).join('') || '<div class="tag">No cards in hand</div>';
     cpuHandEl.innerHTML = G.p.cpu.hand.map(() => `<div class="hcard">${backHTML}</div>`).join('');
@@ -347,9 +351,11 @@
 
   function stepHint() {
     if (G.step === 2) return 'Step Two: tap a card in your hand, then an open slot. Tap a Private Soul to reveal it.';
-    if (G.step === 3) return 'Step Three: tap one of your face-up Souls, then an opponent Soul to attack. Each Soul attacks once per turn. If the computer has no Souls in play, use Direct Strike.';
-    return G.played ? 'Step Four: you already played a Soul this turn. End your turn.'
-                    : 'Step Four: you can still play a Soul. Then end your turn.';
+    if (G.step === 3) return 'Step Three: tap one of your face-up Souls, then an opponent Soul to attack. Each Soul attacks once per turn. Each Round you win sends the beaten Soul to your Zone.';
+    const over = G.p.you.hand.length - HAND_LIMIT;
+    const lim = over > 0 ? ` You hold ${over} too many cards, so you will send ${over} to Limbo when you end your turn.` : '';
+    return (G.played ? 'Step Four: you already played a Soul this turn. End your turn.'
+                     : 'Step Four: you can still play a Soul. Then end your turn.') + lim;
   }
 
   function renderDock() {
@@ -368,9 +374,7 @@
       } else if (G.step === 2) {
         btns = modeBtn + `<button class="btn primary" data-act="next">Next: Combat →</button>`;
       } else if (G.step === 3) {
-        const canStrike = G.atk !== null && emptyCombat('cpu');
-        btns = (canStrike ? `<button class="btn primary" data-act="strike">Direct Strike</button>` : '') +
-          `<button class="btn ${canStrike ? '' : 'primary'}" data-act="next">Done attacking →</button>`;
+        btns = `<button class="btn primary" data-act="next">Done attacking →</button>`;
       } else {
         btns = modeBtn + `<button class="btn primary" data-act="next">End turn</button>`;
       }
@@ -391,7 +395,7 @@
   }
 
   function renderScore() {
-    const f = s => { const p = G.p[s]; return `<span>${s === 'you' ? 'You' : 'Computer'}: ${p.points} pts · Zone ${p.zone.length} · Strikes taken ${p.discharged}/3</span>`; };
+    const f = s => { const p = G.p[s]; return `<span>${s === 'you' ? 'You' : 'Computer'}: Zone ${p.zone.length} pts</span>`; };
     scoreEl.innerHTML = f('you') + f('cpu');
   }
 
@@ -427,8 +431,13 @@
 
   // ---------- Turn flow ----------
   function startTurn(who) {
-    Object.assign(G, { phase: 'turn', turn: who, played: false, sel: null, atk: null, attacked: new Set(), retreating: false, retreated: 0, busy: false });
+    Object.assign(G, { phase: 'turn', turn: who, played: false, sel: null, atk: null, attacked: new Set(), retreating: false, retreated: 0, busy: false, discarding: false });
     if (outOfActions('you') || outOfActions('cpu')) { endGame('actions'); return; }
+    // Without Direct Strikes nothing forces an ending, so stop if four turns in a row change nothing.
+    const sig = JSON.stringify(['you', 'cpu'].map(k => { const q = G.p[k];
+      return [q.deck.length, q.hand.length, q.zone.length, q.limbo.length, q.combat.map(x => (x ? x.card.id + (x.up ? 'u' : 'd') : '-')).join('')]; }));
+    G.idle = sig === G.sig ? G.idle + 1 : 0; G.sig = sig;
+    if (G.idle >= 4) { endGame('stall'); return; }
     const skip = G.openingSkip === who;
     if (skip) G.openingSkip = null;
     G.step = skip ? 2 : 1;
@@ -438,6 +447,27 @@
     render();
   }
   const endTurn = () => startTurn(G.turn === 'you' ? 'cpu' : 'you');
+
+  // Ending your turn with more than HAND_LIMIT cards means choosing cards to send to Limbo first.
+  const discardMsg = () => {
+    const n = G.p.you.hand.length - HAND_LIMIT;
+    return `Hand limit is ${HAND_LIMIT}. Tap ${n} card${n > 1 ? 's' : ''} in your hand to send to Limbo.`;
+  };
+  function finishTurn() {
+    G.sel = null; G.atk = null;
+    if (G.p.you.hand.length > HAND_LIMIT) { G.discarding = true; msg = discardMsg(); render(); return; }
+    endTurn();
+  }
+  function discardCard(id) {
+    const p = G.p.you;
+    const i = p.hand.findIndex(c => c.id === id);
+    if (i < 0) return;
+    const [card] = p.hand.splice(i, 1);
+    p.limbo.push(card);
+    if (p.hand.length > HAND_LIMIT) { msg = `${card.name} sent to Limbo. ${discardMsg()}`; render(); return; }
+    G.discarding = false;
+    endTurn();
+  }
 
   function draw() {
     const p = G.p.you;
@@ -461,6 +491,7 @@
   // ---------- Input ----------
   function onHand(id) {
     if (G.phase === 'prelim') { prelimPick(id); return; }
+    if (G.discarding) { if (!G.ov) discardCard(id); return; }
     if (!yourMove()) return;
     if (G.step !== 2 && G.step !== 4) { msg = 'Souls are played in Step Two or Step Four.'; render(); return; }
     if (G.played) { msg = 'You already played a Soul this turn.'; render(); return; }
@@ -472,6 +503,7 @@
 
   function onSlot(zone, idx) {
     if (G.phase === 'prelim') { msg = 'Pick a card from your hand first.'; render(); return; }
+    if (G.discarding) { msg = discardMsg(); renderDock(); return; }
     if (!yourMove()) return;
     const p = G.p.you;
 
@@ -489,7 +521,7 @@
       if (it && it.up && !G.attacked.has(it.card.id)) {
         G.atk = G.atk === idx ? null : idx;
         msg = G.atk === null ? 'Attack cancelled.'
-          : `${it.card.name} is ready. ` + (emptyCombat('cpu') ? 'The computer has no Souls, so use Direct Strike.' : "Tap one of the computer's Souls to attack it.");
+          : `${it.card.name} is ready. ` + (emptyCombat('cpu') ? 'The computer has no Souls to attack right now.' : "Tap one of the computer's Souls to attack it.");
       } else if (it && it.up) msg = `${it.card.name} already attacked this turn.`;
       else if (it) msg = 'Only face-up (Active) Souls can attack. Reveal Private Souls in Step Two.';
       else msg = 'Tap one of your face-up Souls to attack with it.';
@@ -523,13 +555,13 @@
         G.retreating = false;
         if (G.retreated) { G.step = 2; msg = `Retreated ${G.retreated}. ${stepHint()}`; } else draw();
         break;
-      case 'pass': endTurn(); return;
+      case 'pass': finishTurn(); return;
       case 'mode': G.mode = G.mode === 'public' ? 'private' : 'public'; break;
-      case 'strike': if (G.step === 3 && G.atk !== null && emptyCombat('cpu')) doStrike(); return;
+      
       case 'next':
         G.sel = null;
         G.atk = null;
-        if (G.step === 4) { endTurn(); return; }
+        if (G.step === 4) { finishTurn(); return; }
         G.step++; msg = stepHint();
         break;
     }
@@ -555,12 +587,15 @@
   // "Out of Actions": nothing left to do (no deck, no hand, nothing in the Combat Region).
   const outOfActions = s => { const p = G.p[s]; return !p.deck.length && !p.hand.length && p.combat.every(x => !x); };
   const pn = (s, up) => (s === 'you' ? (up ? 'Your' : 'your') : "Computer's");
+  const owner = s => (s === 'you' ? 'your' : "the computer's");
 
   function openOv(figs, text, btn = 'Continue') {
     return new Promise(res => { G.ov = { figs, text, btn, done: res }; render(); });
   }
 
-  // One Round: attacker's Soul vs a target Soul. A Private target is revealed. No damage: loser is dispelled.
+  // One Round: attacker's Soul vs a target Soul. A Private target is revealed. No damage.
+  // The beaten Soul goes to the winner's Zone (win pile); each card in a Zone is a point. A tie sends each Soul
+  // to the other player's Zone, so both gain a point.
   async function fight(side, ai, di) {
     const foe = side === 'you' ? 'cpu' : 'you';
     const A = G.p[side], D = G.p[foe];
@@ -571,76 +606,43 @@
     const fmt = (c, e) => `${cap(c.color)} ${c.power}${e !== c.power ? ` (halved to ${e})` : ''}`;
     let text = `${pn(side, true)} ${at.card.name} attacks ${pn(foe, false)} ${df.card.name}${revealed ? ' (revealed)' : ''}. ` +
                `${fmt(at.card, ea)} vs ${fmt(df.card, ed)}. `;
+    const wins = s => (s === 'you' ? 'You win the Round and gain a point.' : 'Computer wins the Round and gains a point.');
     if (ea > ed) {
-      D.combat[di] = null; D.limbo.push(df.card); A.points++;
-      text += `${side === 'you' ? 'You win the Round and gain a point.' : 'Computer wins the Round and gains a point.'} ${df.card.name} is dispelled to Limbo.`;
+      D.combat[di] = null; A.zone.push(df.card);
+      text += `${wins(side)} ${df.card.name} goes to ${owner(side)} Zone.`;
     } else if (ea < ed) {
-      A.combat[ai] = null; A.limbo.push(at.card); D.points++;
-      text += `${foe === 'you' ? 'You win the Round and gain a point.' : 'Computer wins the Round and gains a point.'} ${at.card.name} is dispelled to Limbo.`;
+      A.combat[ai] = null; D.zone.push(at.card);
+      text += `${wins(foe)} ${at.card.name} goes to ${owner(foe)} Zone.`;
     } else {
-      A.combat[ai] = null; A.limbo.push(at.card); D.combat[di] = null; D.limbo.push(df.card);
-      A.points++; D.points++;
-      text += 'Tie! Both Souls are dispelled and both players gain a point.';
+      A.combat[ai] = null; D.zone.push(at.card);
+      D.combat[di] = null; A.zone.push(df.card);
+      text += 'Tie! Both Souls are dispelled. Each goes to the other player\'s Zone, so both players gain a point.';
     }
     const mine = side === 'you' ? at.card : df.card, theirs = side === 'you' ? df.card : at.card;
     await openOv([{ label: 'You', card: mine }, { label: 'Computer', card: theirs }], text);
     render();
   }
 
-  // Direct Strike: attacker's Soul hits a player with no Souls in play. The bottom card of their deck is
-  // removed from the game (Discharged) into the attacker's Zone. Three Discharges win the game.
-  async function strike(side, ai) {
-    const foe = side === 'you' ? 'cpu' : 'you';
-    const A = G.p[side], D = G.p[foe];
-    const at = A.combat[ai];
-    G.atk = null; G.attacked.add(at.card.id);
-    const deckOf = foe === 'you' ? 'your deck' : "the computer's deck";
-    let figs = [], text;
-    if (D.deck.length) {
-      const c = D.deck.shift(); // index 0 is the bottom of the deck
-      A.zone.push(c); D.discharged++;
-      figs = [{ label: 'Discharged', card: c }];
-      text = `${pn(side, true)} ${at.card.name} lands a Direct Strike! ${c.name}, the bottom card of ${deckOf}, is Discharged to ` +
-             `${side === 'you' ? 'your' : "the computer's"} Zone. Strike ${D.discharged} of 3.`;
-    } else {
-      text = `${pn(side, true)} ${at.card.name} lands a Direct Strike, but ${deckOf} has no cards left to Discharge.`;
-    }
-    await openOv(figs, text);
-    if (D.discharged >= 3) endGame('strikes', side); else render();
-  }
-
-  function endGame(kind, winner) {
+  function endGame(kind) {
     G.phase = 'over'; G.busy = false;
-    let text;
-    if (kind === 'strikes') {
-      text = `${winner === 'you' ? 'You win' : 'Computer wins'}! Three Direct Strikes have landed.`;
-    } else {
-      const sc = s => G.p[s].points + G.p[s].zone.length;
-      const line = s => `${s === 'you' ? 'You' : 'Computer'}: ${G.p[s].points} Round + ${G.p[s].zone.length} Zone = ${sc(s)}`;
-      text = `A player ran out of Actions. ${line('you')}. ${line('cpu')}. ` +
-             (sc('you') === sc('cpu') ? "It's a draw." : sc('you') > sc('cpu') ? 'You win!' : 'Computer wins!');
-    }
+    const y = G.p.you.zone.length, c = G.p.cpu.zone.length;
+    const why = kind === 'stall' ? 'Neither player can make progress, so the game ends.' : 'A player ran out of Actions.';
+    const text = `${why} Cards in each Zone: You ${y}, Computer ${c}. ` +
+                 (y === c ? "It's a draw." : y > c ? 'You win!' : 'Computer wins!');
     msg = 'Game over.';
     G.ov = { figs: [], text, btn: 'New game', done: newGame };
     render();
   }
 
   function onTarget(zone, idx) {
+    if (G.discarding) { msg = discardMsg(); renderDock(); return; }
     if (!yourMove() || G.step !== 3) { msg = "That's the computer's side."; renderDock(); return; }
     if (G.atk === null) { msg = 'Pick one of your face-up Souls to attack with first.'; renderDock(); return; }
     if (zone === 'combat' && G.p.cpu.combat[idx]) { doAttack(idx); return; }
-    if (zone === 'deck' && emptyCombat('cpu')) { doStrike(); return; }
-    msg = emptyCombat('cpu') ? "Tap the computer's deck, or use Direct Strike."
-                             : "Attack one of the computer's Souls. Direct Strikes need an empty Combat Region.";
-    renderDock();
+    msg = "Tap one of the computer's Souls to attack it."; renderDock();
   }
   async function doAttack(di) {
     await fight('you', G.atk, di);
-    if (G.phase !== 'turn') return;
-    msg = 'Pick another Soul to attack with, or tap Done attacking.'; render();
-  }
-  async function doStrike() {
-    await strike('you', G.atk);
     if (G.phase !== 'turn') return;
     msg = 'Pick another Soul to attack with, or tap Done attacking.'; render();
   }
@@ -679,7 +681,7 @@
       if (!it || !it.up || G.attacked.has(it.card.id)) continue;
       const you = G.p.you.combat;
       const foes = you.map((x, j) => (x ? j : -1)).filter(j => j >= 0);
-      if (!foes.length) await strike('cpu', i);
+      if (!foes.length) break;
       else {
         const wins = foes.filter(j => you[j].up && eff(it.card, you[j].card) > eff(you[j].card, it.card))
                          .sort((x, y) => you[y].card.power - you[x].card.power);
@@ -691,6 +693,13 @@
       if (!alive() || G.phase === 'over') return;
     }
     if (!early) { await cpuPlay(); if (!alive()) return; }
+    if (c.hand.length > HAND_LIMIT) { // hand limit: it sends its weakest cards to Limbo
+      const n = c.hand.length - HAND_LIMIT;
+      c.hand.sort((a, b) => a.power - b.power);
+      c.limbo.push(...c.hand.splice(0, n));
+      msg = `Computer sends ${n} card${n > 1 ? 's' : ''} to Limbo (hand limit ${HAND_LIMIT}).`;
+      render(); await wait(1000); if (!alive()) return;
+    }
     msg = 'Computer ends its turn.'; render(); await wait(700); if (!alive()) return;
     startTurn('you');
   }
